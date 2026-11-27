@@ -454,22 +454,23 @@ export default class Platform extends EventEmitter {
         }
     }
 
-    public async login({
-        username,
-        password,
-        extension = '',
-        code,
-        jwt,
-        access_token_ttl,
-        refresh_token_ttl,
-        access_token,
-        endpoint_id,
-        token_uri,
-        discovery_uri,
-        code_verifier,
-        redirect_uri,
-        ...options
-    }: LoginOptions = {}): Promise<Response> {
+    public async login(loginOptions: LoginOptions = {}): Promise<Response> {
+        const {
+            username,
+            password,
+            extension = '',
+            code,
+            jwt,
+            access_token_ttl,
+            refresh_token_ttl,
+            access_token,
+            endpoint_id,
+            token_uri,
+            discovery_uri,
+            code_verifier,
+            redirect_uri,
+            ...options
+        } = loginOptions;
         try {
             this.emit(this.events.beforeLogin);
 
@@ -490,7 +491,18 @@ export default class Platform extends EventEmitter {
                 //TODO Potentially make a request to /oauth/tokeninfo
                 json = {access_token, ...options};
             } else {
-                if (!code && !jwt) {
+                if (jwt) {
+                    body.grant_type = 'urn:ietf:params:oauth:grant-type:jwt-bearer';
+                    body.assertion = jwt;
+                } else if (code) {
+                    //@see https://developers.ringcentral.com/legacy-api-reference/index.html#!#RefAuthorizationCodeFlow
+                    body.grant_type = 'authorization_code';
+                    body.code = code;
+                    body.redirect_uri = redirect_uri ? redirect_uri : this._redirectUri;
+                    if (codeVerifier && codeVerifier.length > 0) {
+                        body.code_verifier = codeVerifier;
+                    }
+                } else if (username || password || extension || Object.keys(loginOptions).length > 0) {
                     body.grant_type = 'password';
                     if (extension && extension.length > 0) {
                         body.username = `${username}*${extension}`;
@@ -502,25 +514,29 @@ export default class Platform extends EventEmitter {
                     console.warn(
                         'Username/password authentication is deprecated. Please migrate to the JWT grant type.',
                     );
-                } else if (jwt) {
-                    body.grant_type = 'urn:ietf:params:oauth:grant-type:jwt-bearer';
-                    body.assertion = jwt;
-                } else if (code) {
-                    //@see https://developers.ringcentral.com/legacy-api-reference/index.html#!#RefAuthorizationCodeFlow
-                    body.grant_type = 'authorization_code';
-                    body.code = code;
-                    body.redirect_uri = redirect_uri ? redirect_uri : this._redirectUri;
-                    if (codeVerifier && codeVerifier.length > 0) {
-                        body.code_verifier = codeVerifier;
+                } else {
+                    if (!this._clientId || !this._clientSecret) {
+                        throw new Error('Client credentials login requires a client ID and client secret');
                     }
+                    body.grant_type = 'client_credentials';
                 }
 
-                if (access_token_ttl) {body.access_token_ttl = access_token_ttl;}
-                if (refresh_token_ttl) {body.refresh_token_ttl = refresh_token_ttl;}
-                if (endpoint_id) {body.endpoint_id = endpoint_id;}
+                if (body.grant_type !== 'client_credentials') {
+                    if (access_token_ttl) {body.access_token_ttl = access_token_ttl;}
+                    if (refresh_token_ttl) {body.refresh_token_ttl = refresh_token_ttl;}
+                    if (endpoint_id) {body.endpoint_id = endpoint_id;}
+                }
                 response = await this._tokenRequest(tokenEndpoint, body);
 
                 json = await response.clone().json();
+            }
+
+            if (body.grant_type === 'client_credentials') {
+                if (!json?.access_token) {
+                    throw await this._client.makeError(new Error('Malformed OAuth response'), response);
+                }
+                // Clear any cached user credentials before storing the app token.
+                await this._cache.removeItem(Platform._cacheId);
             }
 
             await this._auth.setData({
