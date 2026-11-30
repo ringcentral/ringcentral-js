@@ -473,6 +473,28 @@ describe('RingCentral.platform.Platform', () => {
         );
 
         it(
+            'honors per-request rate limit handling when token renewal returns 429',
+            asyncTest(
+                async sdk => {
+                    const platform = sdk.platform();
+                    const path = '/restapi/xxx';
+                    await platform.auth().cancelAccessToken();
+                    apiCall('POST', '/restapi/oauth/token', {message: 'Rate limited'}, 429, 'Too Many Requests', {
+                        'Content-Type': 'application/json',
+                        'Retry-After': '0',
+                    });
+                    tokenRefresh();
+                    apiCall('GET', path, {ok: true});
+
+                    const response = await platform.get(path, null, {handleRateLimit: true});
+
+                    expect(await response.json()).toEqual({ok: true});
+                },
+                {clearCacheOnRefreshError: false},
+            ),
+        );
+
+        it(
             'handles default rate limit 429',
             asyncTest(async sdk => {
                 const platform = sdk.platform();
