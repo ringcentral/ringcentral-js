@@ -515,9 +515,6 @@ export default class Platform extends EventEmitter {
                         'Username/password authentication is deprecated. Please migrate to the JWT grant type.',
                     );
                 } else {
-                    if (!this._clientId || !this._clientSecret) {
-                        throw new Error('Client credentials login requires a client ID and client secret');
-                    }
                     body.grant_type = 'client_credentials';
                 }
 
@@ -531,18 +528,16 @@ export default class Platform extends EventEmitter {
                 json = await response.clone().json();
             }
 
-            if (body.grant_type === 'client_credentials') {
-                if (!json?.access_token) {
-                    throw await this._client.makeError(new Error('Malformed OAuth response'), response);
-                }
-                // Clear any cached user credentials before storing the app token.
-                await this._cache.removeItem(Platform._cacheId);
+            const clientCredentials = body.grant_type === 'client_credentials';
+            if (clientCredentials && !json?.access_token) {
+                throw await this._client.makeError(new Error('Malformed OAuth response'), response);
             }
 
             await this._auth.setData({
                 ...json,
                 code_verifier: codeVerifier,
-            });
+                grant_type: clientCredentials ? 'client_credentials' : undefined,
+            }, {replace: clientCredentials});
 
             if (discoveryEndpoint) {
                 await this._discovery.fetchExternalData(discoveryEndpoint);
@@ -591,23 +586,28 @@ export default class Platform extends EventEmitter {
     }
 
     private async _refresh(): Promise<Response> {
+        let clientCredentials = false;
         try {
             this.emit(this.events.beforeRefresh);
 
             await delay(this._refreshDelayMs);
 
             const authData = await this.auth().data();
-
-            // Perform sanity checks
-            if (!authData.refresh_token) {throw new Error('Refresh token is missing');}
-            const refreshTokenValid = await this._auth.refreshTokenValid();
-            if (!refreshTokenValid) {throw new Error('Refresh token has expired');}
-            const body: RefreshTokenBody = {
-                grant_type: 'refresh_token',
-                refresh_token: authData.refresh_token,
-                access_token_ttl: parseInt(authData.expires_in),
-                refresh_token_ttl: parseInt(authData.refresh_token_expires_in),
-            };
+            clientCredentials = authData.grant_type === 'client_credentials';
+            let body: RefreshTokenBody | {grant_type: 'client_credentials'};
+            if (clientCredentials) {
+                body = {grant_type: 'client_credentials'};
+            } else {
+                if (!authData.refresh_token) {throw new Error('Refresh token is missing');}
+                const refreshTokenValid = await this._auth.refreshTokenValid();
+                if (!refreshTokenValid) {throw new Error('Refresh token has expired');}
+                body = {
+                    grant_type: 'refresh_token',
+                    refresh_token: authData.refresh_token,
+                    access_token_ttl: parseInt(authData.expires_in),
+                    refresh_token_ttl: parseInt(authData.refresh_token_expires_in),
+                };
+            }
             let tokenEndpoint = this._tokenEndpoint;
             if (this._discovery) {
                 const discoveryData = await this._discovery.externalData();
@@ -626,17 +626,23 @@ export default class Platform extends EventEmitter {
 
             const json = await res.clone().json();
 
-            if (!json.access_token) {
+            if (!json?.access_token) {
                 throw await this._client.makeError(new Error('Malformed OAuth response'), res);
             }
 
-            await this._auth.setData(json);
+            await this._auth.setData({
+                ...json,
+                grant_type: clientCredentials ? 'client_credentials' : undefined,
+            }, {replace: clientCredentials});
 
             this.emit(this.events.refreshSuccess, res);
 
             return res;
         } catch (e) {
-            if (this._clearCacheOnRefreshError) {
+            if (this._clearCacheOnRefreshError && clientCredentials) {
+                // A later request can retry the exchange without keeping the rejected or expired token.
+                await this._auth.setData({grant_type: 'client_credentials'}, {replace: true});
+            } else if (this._clearCacheOnRefreshError) {
                 await this._cache.clean();
                 if (this._discovery) {
                     this._discoveryInitPromise = this.initDiscovery(); // request new init data after refresh error and cache cleaned
@@ -734,8 +740,8 @@ export default class Platform extends EventEmitter {
     }
 
     public async sendRequest(request: Request, options: SendOptions = {}): Promise<Response> {
+        request = await this.inflateRequest(request, options);
         try {
-            request = await this.inflateRequest(request, options);
             return await this._client.sendRequest(request);
         } catch (e) {
             let {retry, handleRateLimit} = options;
@@ -748,12 +754,13 @@ export default class Platform extends EventEmitter {
 
             if ((status !== Client._unauthorizedStatus && status !== Client._rateLimitStatus) || this._authProxy)
                 {throw e;}
+            if (status === Client._unauthorizedStatus && options.skipAuthCheck) {throw e;}
 
             options.retry = true;
 
             let retryAfter = 0;
 
-            if (status === Client._unauthorizedStatus) {
+            if (status === Client._unauthorizedStatus && request.headers.get('Authorization') === await this.authHeader()) {
                 await this._auth.cancelAccessToken();
             }
 
@@ -839,6 +846,9 @@ export default class Platform extends EventEmitter {
     }
 
     protected async _tokenRequest(url, body): Promise<Response> {
+        if (body.grant_type === 'client_credentials' && (!this._clientId || !this._clientSecret)) {
+            throw new Error('Client credentials login requires a client ID and client secret');
+        }
         const headers: TokenRequestHeaders = {
             'Content-Type': Client._urlencodedContentType,
         };

@@ -2,6 +2,17 @@ import Cache from '../core/Cache';
 
 const DEFAULT_RENEW_HANDICAP_MS = 60 * 1000; // 1 minute
 
+const EMPTY_AUTH_DATA: AuthData = {
+    token_type: '',
+    access_token: '',
+    expire_time: 0,
+    expires_in: '',
+    refresh_token: '',
+    refresh_token_expires_in: '',
+    refresh_token_expire_time: 0,
+    scope: '',
+};
+
 export interface AuthOptions {
     refreshHandicapMs?: number;
 }
@@ -25,26 +36,18 @@ export default class Auth {
     }
 
     public async data(): Promise<AuthData> {
-        return (
-            (await this._cache.getItem(this._cacheId)) || {
-                token_type: '',
-                access_token: '',
-                expire_time: 0,
-                expires_in: '',
-                refresh_token: '',
-                refresh_token_expires_in: '',
-                refresh_token_expire_time: 0,
-                scope: '',
-            }
-        );
+        return (await this._cache.getItem(this._cacheId)) || {...EMPTY_AUTH_DATA};
     }
 
-    public async setData(newData: AuthData = {}) {
-        const data = await this.data();
+    public async setData(newData: AuthData = {}, {replace = false} = {}) {
+        const data = replace ? EMPTY_AUTH_DATA : await this.data();
         const savedData: AuthData = {
             ...data,
             ...newData,
         };
+        if (newData.access_token && !newData.grant_type) {
+            delete savedData.grant_type;
+        }
         if (typeof newData.expires_in !== 'undefined' && !newData.expire_time) {
             savedData.expire_time = Date.now() + parseInt(newData.expires_in, 10) * 1000;
         }
@@ -81,6 +84,7 @@ export default class Auth {
 }
 
 export interface AuthData {
+    grant_type?: 'client_credentials';
     token_type?: string;
     access_token?: string;
     expires_in?: string;

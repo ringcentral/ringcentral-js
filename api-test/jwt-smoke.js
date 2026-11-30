@@ -1,4 +1,5 @@
 const {SDK} = require('@ringcentral/sdk');
+const {testTokenRenewal} = require('./token-renewal');
 
 async function main() {
     const {RC_SERVER_URL: server, RC_CLIENT_ID: clientId, RC_CLIENT_SECRET: clientSecret, RC_JWT: jwt} = process.env;
@@ -10,13 +11,16 @@ async function main() {
     await platform.login({jwt});
     console.log('JWT login succeeded.');
 
-    const response = await platform.get('/restapi/v2/accounts/~');
+    const accountPath = '/restapi/v2/accounts/~';
+    const response = await platform.get(accountPath);
     const account = await response.json();
     if (!account?.id) {
         throw new Error('The account response did not contain an account ID.');
     }
     console.log({account});
     console.log(`HTTP ${response.status}. Received account details.`);
+
+    await testTokenRenewal(platform, accountPath, account.id, {flow: 'JWT'});
 }
 
 main().catch(error => {

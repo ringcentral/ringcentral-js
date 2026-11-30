@@ -47,7 +47,7 @@ SDK can be used in 3 environments:
     const SDK = require('@ringcentral/sdk').SDK;
 
     const rcsdk = new SDK({
-        server: SDK.server.production,
+        server: SDK.server.production, // Optional. Defaults to the production endpoint.
         clientId: 'yourClientId',
         clientSecret: 'yourClientSecret',
         redirectUri: '', // optional, but is required for Implicit Grant and Authorization Code OAuth Flows (see below)
@@ -130,6 +130,11 @@ Read [API documentation](API.md) for more information.
 
 Login is accomplished by calling the `rcsdk.login()` method of the Platform object with certain parameters depending
 on the type of auth flow. A `Promise` instance is returned, resolved with an AJAX `Response` object.
+
+### OAuth 2.0 Client Credentials Flow
+
+Configure the SDK with your client ID and secret, then call `await platform.login()` from your backend.
+The SDK reuses the access token and repeats the client credentials exchange when it needs a new one.
 
 ### 3-legged OAuth 2.0 Flows
 
