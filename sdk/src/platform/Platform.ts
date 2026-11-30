@@ -740,10 +740,9 @@ export default class Platform extends EventEmitter {
     }
 
     public async sendRequest(request: Request, options: SendOptions = {}): Promise<Response> {
-        let preparedRequest: Request;
         try {
-            preparedRequest = await this.inflateRequest(request, options);
-            return await this._client.sendRequest(preparedRequest);
+            request = await this.inflateRequest(request, options);
+            return await this._client.sendRequest(request);
         } catch (e) {
             let {retry, handleRateLimit} = options;
 
@@ -755,13 +754,12 @@ export default class Platform extends EventEmitter {
 
             if ((status !== Client._unauthorizedStatus && status !== Client._rateLimitStatus) || this._authProxy)
                 {throw e;}
-            if (status === Client._unauthorizedStatus && (!preparedRequest || options.skipAuthCheck)) {throw e;}
 
             options.retry = true;
 
             let retryAfter = 0;
 
-            if (status === Client._unauthorizedStatus && preparedRequest.headers.get('Authorization') === await this.authHeader()) {
+            if (status === Client._unauthorizedStatus) {
                 await this._auth.cancelAccessToken();
             }
 

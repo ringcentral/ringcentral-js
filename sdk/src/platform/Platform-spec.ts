@@ -435,6 +435,22 @@ describe('RingCentral.platform.Platform', () => {
         );
 
         it(
+            'retries a custom request with skipAuthCheck once after a 401',
+            asyncTest(async sdk => {
+                const path = '/restapi/custom';
+                const requestSpy = spy(() => {});
+                sdk.client().on(sdk.client().events.beforeRequest, requestSpy);
+                apiCall('GET', path, {message: 'Unauthorized'}, 401);
+                apiCall('GET', path, {ok: true});
+
+                const response = await sdk.platform().get(path, null, {skipAuthCheck: true});
+
+                expect(await response.json()).toEqual({ok: true});
+                expect(requestSpy.mock.calls).toHaveLength(2);
+            }),
+        );
+
+        it(
             'fails if ajax has status other than 2xx',
             asyncTest(async sdk => {
                 const platform = sdk.platform();
@@ -604,7 +620,7 @@ describe('RingCentral.platform.Platform', () => {
         );
 
         it(
-            'reports a token endpoint 401 once and can renew on a later request',
+            'retries a token endpoint 401 during refresh and can renew on a later request',
             asyncTest(async sdk => {
                 const platform = sdk.platform();
                 mockAppToken('APP_TOKEN');
@@ -614,11 +630,12 @@ describe('RingCentral.platform.Platform', () => {
                 const requestSpy = spy(() => {});
                 sdk.client().on(sdk.client().events.beforeRequest, requestSpy);
                 apiCall('POST', tokenPath, {error: 'invalid_client', error_description: 'Invalid client'}, 401);
+                apiCall('POST', tokenPath, {error: 'invalid_client', error_description: 'Invalid client'}, 401);
 
-                await expectThrows(() => platform.get(accountPath), 'Invalid client', (error: any) => {
+                await expectThrows(() => platform.refresh(), 'Invalid client', (error: any) => {
                     expect(error.response.status).toBe(401);
                 });
-                expect(requestSpy.mock.calls).toHaveLength(1);
+                expect(requestSpy.mock.calls).toHaveLength(2);
 
                 mockAppToken('RENEWED_APP_TOKEN');
                 apiCall('GET', accountPath, {id: 'account'});
