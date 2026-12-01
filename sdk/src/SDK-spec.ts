@@ -1,6 +1,20 @@
 import {expect, SDK, spy} from './test/test';
 
 describe('RingCentral.SDK', () => {
+    it('defaults to production when no server is supplied', () => {
+        const path = '/restapi/oauth/token';
+        const expected = 'https://platform.ringcentral.com' + path;
+
+        expect(new SDK().createUrl(path, {addServer: true})).toBe(expected);
+        expect(new SDK({server: undefined}).createUrl(path, {addServer: true})).toBe(expected);
+    });
+
+    it('uses an explicitly configured server', () => {
+        const sdk = new SDK({server: 'https://example.test'});
+
+        expect(sdk.createUrl('/restapi/oauth/token', {addServer: true})).toBe('https://example.test/restapi/oauth/token');
+    });
+
     it('connects to production', async function theTest() {
         const server = SDK.server.production;
         const sdk = new SDK({

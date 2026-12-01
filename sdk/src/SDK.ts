@@ -45,6 +45,7 @@ export class SDK {
     public static EventEmitter = EventEmitter;
 
     public static server = {
+        /** @deprecated Use the production endpoint. */
         sandbox: 'https://platform.devtest.ringcentral.com',
         production: 'https://platform.ringcentral.com',
     };
@@ -57,8 +58,8 @@ export class SDK {
     }
 
     public constructor(options: SDKOptions = {}) {
-        const {cachePrefix, defaultRequestInit, handleRateLimit} = options;
-        if (options?.server === SDK.server.sandbox) {
+        const {cachePrefix, defaultRequestInit, handleRateLimit, server = SDK.server.production} = options;
+        if (server === SDK.server.sandbox) {
             // eslint-disable-next-line no-console
             console.warn('Sandbox support is deprecated. Please migrate your application to Production Server.');
         }
@@ -79,6 +80,7 @@ export class SDK {
 
         this._platform = new Platform({
             ...options,
+            server,
             externals: this._externals,
             client: this._client,
             cache: this._cache,

@@ -435,6 +435,22 @@ describe('RingCentral.platform.Platform', () => {
         );
 
         it(
+            'retries a custom request with skipAuthCheck once after a 401',
+            asyncTest(async sdk => {
+                const path = '/restapi/custom';
+                const requestSpy = spy(() => {});
+                sdk.client().on(sdk.client().events.beforeRequest, requestSpy);
+                apiCall('GET', path, {message: 'Unauthorized'}, 401);
+                apiCall('GET', path, {ok: true});
+
+                const response = await sdk.platform().get(path, null, {skipAuthCheck: true});
+
+                expect(await response.json()).toEqual({ok: true});
+                expect(requestSpy.mock.calls).toHaveLength(2);
+            }),
+        );
+
+        it(
             'fails if ajax has status other than 2xx',
             asyncTest(async sdk => {
                 const platform = sdk.platform();
@@ -470,6 +486,28 @@ describe('RingCentral.platform.Platform', () => {
 
                 expect(await res.json()).toEqual(response);
             }),
+        );
+
+        it(
+            'honors per-request rate limit handling when token renewal returns 429',
+            asyncTest(
+                async sdk => {
+                    const platform = sdk.platform();
+                    const path = '/restapi/xxx';
+                    await platform.auth().cancelAccessToken();
+                    apiCall('POST', '/restapi/oauth/token', {message: 'Rate limited'}, 429, 'Too Many Requests', {
+                        'Content-Type': 'application/json',
+                        'Retry-After': '0',
+                    });
+                    tokenRefresh();
+                    apiCall('GET', path, {ok: true});
+
+                    const response = await platform.get(path, null, {handleRateLimit: true});
+
+                    expect(await response.json()).toEqual({ok: true});
+                },
+                {clearCacheOnRefreshError: false},
+            ),
         );
 
         it(
@@ -520,6 +558,109 @@ describe('RingCentral.platform.Platform', () => {
 
                     expect(err).toEqual(e);
                 });
+            }),
+        );
+    });
+
+    describe('client credentials renewal', () => {
+        const tokenPath = '/restapi/oauth/token';
+        const accountPath = '/restapi/v2/accounts/~';
+
+        function mockAppToken(accessToken: string) {
+            apiCall('POST', tokenPath, {access_token: accessToken, token_type: 'bearer', expires_in: 3600});
+        }
+
+        it(
+            'renews a cached app token once for concurrent requests in the expiry window',
+            asyncTest(async sdk => {
+                mockAppToken('APP_TOKEN');
+                await sdk.platform().login();
+                expect(await sdk.platform().auth().refreshTokenValid()).toBe(false);
+                await sdk.platform().auth().setData({expire_time: Date.now() + 30000});
+
+                const restoredSdk = createSdk();
+                const requests = [];
+                restoredSdk.client().on(restoredSdk.client().events.beforeRequest, request => requests.push(request));
+                mockAppToken('RENEWED_APP_TOKEN');
+                apiCall('GET', accountPath, {id: 'account'});
+                apiCall('GET', accountPath + '/phone-numbers', {records: []});
+
+                const platform = restoredSdk.platform();
+                await Promise.all([platform.get(accountPath), platform.get(accountPath + '/phone-numbers')]);
+
+                expect(requests).toHaveLength(3);
+                expect(requests[0].originalBody).toBe('grant_type=client_credentials');
+                expect(requests[0].headers.get('authorization')).toBe(platform.basicAuthHeader());
+                expect(requests[1].headers.get('authorization')).toBe('bearer RENEWED_APP_TOKEN');
+                expect(requests[2].headers.get('authorization')).toBe('bearer RENEWED_APP_TOKEN');
+            }),
+        );
+
+        it(
+            'reissues client credentials and retries an API request after a 401',
+            asyncTest(async sdk => {
+                const platform = sdk.platform();
+                mockAppToken('APP_TOKEN');
+                await platform.login();
+
+                const requests = [];
+                sdk.client().on(sdk.client().events.beforeRequest, request => requests.push(request));
+                apiCall('GET', accountPath, {message: 'Access token expired'}, 401);
+                mockAppToken('RENEWED_APP_TOKEN');
+                apiCall('GET', accountPath, {id: 'account'});
+
+                const response = await platform.get(accountPath);
+
+                expect(await response.json()).toEqual({id: 'account'});
+                expect(requests).toHaveLength(3);
+                expect(requests[0].headers.get('authorization')).toBe('bearer APP_TOKEN');
+                expect(requests[1].originalBody).toBe('grant_type=client_credentials');
+                expect(requests[2].headers.get('authorization')).toBe('bearer RENEWED_APP_TOKEN');
+            }),
+        );
+
+        it(
+            'retries a token endpoint 401 during refresh and can renew on a later request',
+            asyncTest(async sdk => {
+                const platform = sdk.platform();
+                mockAppToken('APP_TOKEN');
+                await platform.login();
+                await platform.auth().cancelAccessToken();
+
+                const requestSpy = spy(() => {});
+                sdk.client().on(sdk.client().events.beforeRequest, requestSpy);
+                apiCall('POST', tokenPath, {error: 'invalid_client', error_description: 'Invalid client'}, 401);
+                apiCall('POST', tokenPath, {error: 'invalid_client', error_description: 'Invalid client'}, 401);
+
+                await expectThrows(() => platform.refresh(), 'Invalid client', (error: any) => {
+                    expect(error.response.status).toBe(401);
+                });
+                expect(requestSpy.mock.calls).toHaveLength(2);
+
+                mockAppToken('RENEWED_APP_TOKEN');
+                apiCall('GET', accountPath, {id: 'account'});
+                await platform.get(accountPath);
+                expect((await platform.auth().data()).access_token).toBe('RENEWED_APP_TOKEN');
+            }),
+        );
+
+        it(
+            'uses a refresh token after switching back to JWT login',
+            asyncTest(async sdk => {
+                const platform = sdk.platform();
+                mockAppToken('APP_TOKEN');
+                await platform.login();
+                authentication();
+                await platform.login({jwt: 'jwt_string'});
+                await platform.auth().cancelAccessToken();
+
+                const requests = [];
+                sdk.client().on(sdk.client().events.beforeRequest, request => requests.push(request));
+                tokenRefresh();
+                await platform.refresh();
+
+                expect(requests).toHaveLength(1);
+                expect(requests[0].originalBody).toContain('grant_type=refresh_token&refresh_token=REFRESH_TOKEN');
             }),
         );
     });
